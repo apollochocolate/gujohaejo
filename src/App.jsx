@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo } from 'react';
+import LoadingScreen from './components/LoadingScreen';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   collection,
@@ -15,7 +16,15 @@ import AuthModal from './components/AuthModal';
 import FilterBar from './components/FilterBar';
 import AnimalCard from './components/AnimalCard';
 import KakaoMapModal from './components/KakaoMapModal';
-import { HeartHandshake, Bookmark, LogIn, LogOut, UserCheck, AlertCircle } from 'lucide-react';
+import {
+  HeartHandshake,
+  Bookmark,
+  LogIn,
+  LogOut,
+  UserCheck,
+  AlertTriangle,
+  RefreshCw,
+} from 'lucide-react';
 
 export default function App() {
   // 1. 회원 인증 상태
@@ -27,7 +36,7 @@ export default function App() {
 
   // 3. 구조동물 데이터 및 필터 상태
   const [animals, setAnimals] = useState([]);
-  const [isMockData, setIsMockData] = useState(false);
+  const [apiError, setApiError] = useState('');
   const [loading, setLoading] = useState(true);
   const [sigunguOptions, setSigunguOptions] = useState([]);
   const [goldenTimeOnly, setGoldenTimeOnly] = useState(false);
@@ -85,27 +94,42 @@ export default function App() {
     fetchSigunguList(filters.uprCd).then(setSigunguOptions);
   }, [filters.uprCd]);
 
-  // 공공데이터 API 호출 (축종/시도/시군구 변경 시)
-  useEffect(() => {
-    let active = true;
-    async function loadAnimals() {
-      setLoading(true);
-      const { items, isMock } = await fetchRescueAnimals({
+  // 국가동물보호정보시스템 실시간 API 호출
+  const loadAnimals = useCallback(async () => {
+    setLoading(true);
+    setApiError('');
+    const startTime = Date.now();
+    const MIN_ANIMATION_MS = 5000; // 기본 5초
+
+    try {
+      const items = await fetchRescueAnimals({
         uprCd: filters.uprCd,
         orgCd: filters.orgCd,
         upkind: filters.upkind,
       });
-      if (active) {
-        setAnimals(items);
-        setIsMockData(isMock);
-        setLoading(false);
+
+      const elapsed = Date.now() - startTime;
+      if (elapsed < MIN_ANIMATION_MS) {
+        await new Promise((resolve) => setTimeout(resolve, MIN_ANIMATION_MS - elapsed));
       }
+
+      setAnimals(items);
+    } catch (err) {
+      console.error('국가동물보호정보시스템 API 연동 오류:', err);
+      const elapsed = Date.now() - startTime;
+      if (elapsed < MIN_ANIMATION_MS) {
+        await new Promise((resolve) => setTimeout(resolve, MIN_ANIMATION_MS - elapsed));
+      }
+      setAnimals([]);
+      setApiError(err.message || '구조동물 데이터를 불러오지 못했습니다.');
+    } finally {
+      setLoading(false);
     }
-    loadAnimals();
-    return () => {
-      active = false;
-    };
   }, [filters.uprCd, filters.orgCd, filters.upkind]);
+
+  useEffect(() => {
+    loadAnimals();
+  }, [loadAnimals]);
 
   const handleFilterChange = (key, value) => {
     setFilters((prev) => ({
@@ -170,7 +194,7 @@ export default function App() {
     return list;
   }, [animals, filters.breed, filters.shelter, goldenTimeOnly]);
 
-  // 북마크 Map (빠른 조회 및 메모 매핑)
+  // 북마크 Map
   const bookmarkMap = useMemo(() => {
     const map = new Map();
     bookmarks.forEach((b) => map.set(String(b.desertionNo), b));
@@ -205,7 +229,7 @@ export default function App() {
     }
   };
 
-  // 항목별 한줄 메모 저장 (미북마크 항목일 경우 보관함에도 자동 저장)
+  // 항목별 한줄 메모 저장
   const handleSaveMemo = async (animal, memoText) => {
     if (!user) {
       alert('로그인 후 한줄 메모를 저장할 수 있습니다.');
@@ -253,7 +277,7 @@ export default function App() {
             </div>
             <div>
               <h1>구조해조</h1>
-              <p>공고기한 마감 임박 유기동물 긴급 입양 플랫폼</p>
+              <p>국가동물보호정보시스템 실시간 유기동물 긴급 구조 플랫폼</p>
             </div>
           </div>
 
@@ -310,16 +334,6 @@ export default function App() {
 
       {/* 메인 콘텐츠 컨테이너 */}
       <main className="main-container">
-        {isMockData && activeTab === 'explore' && (
-          <div className="notice-banner">
-            <AlertCircle size={16} />
-            <span>
-              현재 샘플 구조동물 데이터가 표시되고 있습니다. <code>.env</code>에 승인된{' '}
-              <code>VITE_PUBLIC_DATA_KEY</code>를 설정하면 국가동물보호정보시스템 실시간 공고가 연동됩니다.
-            </span>
-          </div>
-        )}
-
         {activeTab === 'explore' ? (
           <>
             <FilterBar
@@ -337,11 +351,24 @@ export default function App() {
               }
             />
 
+            {apiError && (
+              <div className="error-banner" style={{ marginBottom: '18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                  <AlertTriangle size={16} />
+                  <span>{apiError}</span>
+                </span>
+                <button type="button" className="btn-outline" onClick={loadAnimals}>
+                  <RefreshCw size={14} />
+                  <span>다시 시도</span>
+                </button>
+              </div>
+            )}
+
             <div className="list-summary-bar">
               <h2>
                 {goldenTimeOnly
                   ? '🚨 골든타임 긴급 보호 동물 (공고 마감 D-3 이내)'
-                  : '전체 구조동물 공고 목록'}
+                  : '실시간 구조동물 공고 목록'}
               </h2>
               <span>총 {displayList.length}마리</span>
             </div>
@@ -355,12 +382,13 @@ export default function App() {
           </div>
         )}
 
-        {loading && activeTab === 'explore' ? (
-          <div className="empty-state">구조동물 공고 데이터를 불러오는 중입니다...</div>
-        ) : displayList.length === 0 ? (
+{/* 3) 기존 loading 삼항 연산자 부분을 아래 코드로 교체 */}
+{loading && activeTab === 'explore' ? null : displayList.length === 0 ? (
           <div className="empty-state">
             {activeTab === 'explore'
-              ? '선택한 조건에 해당하는 구조동물이 없습니다. 필터를 초기화해 보세요.'
+              ? apiError
+                ? 'API 연동 상태를 확인한 뒤 [다시 시도] 버튼을 눌러주세요.'
+                : '선택한 조건에 해당하는 구조동물이 없습니다. 필터를 초기화해 보세요.'
               : '아직 북마크한 구조동물이 없습니다. 목록에서 북마크 버튼이나 한줄 메모를 남겨 저장해 보세요.'}
           </div>
         ) : (
@@ -384,6 +412,9 @@ export default function App() {
           </section>
         )}
       </main>
+
+      {/* 전체 화면 초대형 대담한 타이포그래피 DVD 바운싱 (로딩 시에만 전면 오버레이) */}
+      {loading && activeTab === 'explore' && <LoadingScreen />}
 
       {/* 회원 인증 모달 */}
       {showAuthModal && (
